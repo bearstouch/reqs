@@ -2,6 +2,8 @@ import SwiftUI
 
 struct AuthTabView: View {
     @Bindable var request: APIRequest
+    /// What `{{variables}}` in the credentials resolve to; nil when the request has no collection.
+    var resolver: VariableResolver? = nil
 
     var body: some View {
         ScrollView {
@@ -59,14 +61,13 @@ struct AuthTabView: View {
                 .foregroundColor(.secondary)
 
             HStack {
-                SecureField(
-                    "Enter token",
+                RevealableSecureField(
+                    placeholder: "Enter token", noun: "Token",
                     text: Binding(
                         get: { request.authBearerToken ?? "" },
                         set: { request.authBearerToken = $0 }
                     )
                 )
-                .textFieldStyle(.themed)
 
                 Button(action: {
                     if let token = request.authBearerToken {
@@ -78,7 +79,10 @@ struct AuthTabView: View {
                 }
                 .buttonStyle(.bordered)
                 .help("Copy to clipboard")
+                .accessibilityLabel("Copy Token")
             }
+
+            AuthVariableNoteView(texts: [request.authBearerToken ?? ""], resolver: resolver)
 
             Text("The token will be sent as: Authorization: Bearer <token>")
                 .font(.caption)
@@ -111,16 +115,17 @@ struct AuthTabView: View {
                     Text("Password")
                         .font(.caption)
                         .foregroundColor(.secondary)
-                    SecureField(
-                        "Password",
+                    RevealableSecureField(
+                        placeholder: "Password", noun: "Password",
                         text: Binding(
                             get: { request.authBasicPassword ?? "" },
                             set: { request.authBasicPassword = $0 }
                         )
                     )
-                    .textFieldStyle(.themed)
                 }
             }
+
+            AuthVariableNoteView(texts: [request.authBasicUsername ?? "", request.authBasicPassword ?? ""], resolver: resolver)
 
             Text("Credentials will be Base64 encoded and sent as: Authorization: Basic <encoded>")
                 .font(.caption)
@@ -195,12 +200,117 @@ struct LabeledTextField: View {
                 .font(.caption)
                 .foregroundColor(.secondary)
             if isSecure {
-                SecureField(label, text: $text)
-                    .textFieldStyle(.themed)
+                RevealableSecureField(placeholder: label, noun: label, text: $text)
             } else {
                 TextField(label, text: $text)
                     .textFieldStyle(.themed)
             }
         }
+    }
+}
+
+/// A secure field with a button that shows what was typed, so `{{token}}` can be told from a pasted token.
+/// It starts hidden: the editor's `.id(request.id)` gives each request a new one.
+struct RevealableSecureField: View {
+    let placeholder: String
+    /// What the field holds, for the button's label ("Show Token").
+    let noun: String
+    @Binding var text: String
+    @State private var isRevealed = false
+    /// Kept across the swap between the secure and plain field, so clicking the eye doesn't end editing.
+    @FocusState private var isFocused: Bool
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Group {
+                if isRevealed {
+                    TextField(placeholder, text: $text)
+                } else {
+                    SecureField(placeholder, text: $text)
+                }
+            }
+            .textFieldStyle(.themed)
+            .focused($isFocused)
+
+            Button {
+                let wasFocused = isFocused
+                isRevealed.toggle()
+                if wasFocused { Task { isFocused = true } }
+            } label: {
+                Image(systemName: isRevealed ? "eye.slash" : "eye")
+                    .frame(width: 16)
+            }
+            .buttonStyle(.borderless)
+            .help(Self.buttonTitle(isRevealed: isRevealed, noun: noun))
+            .accessibilityLabel(Self.buttonTitle(isRevealed: isRevealed, noun: noun))
+        }
+    }
+
+    static func buttonTitle(isRevealed: Bool, noun: String) -> String { "\(isRevealed ? "Hide" : "Show") \(noun)" }
+}
+
+/// The line under the credentials about `{{variables}}`: how to use them, which ones are used and where they come
+/// from, or which are not defined (and so are sent as written). Values are never shown: they are credentials.
+enum AuthVariableNote {
+    struct Note: Equatable {
+        let text: String
+        let isWarning: Bool
+        var symbol: String { isWarning ? "exclamationmark.triangle.fill" : "curlybraces" }
+    }
+
+    /// `resolver` is nil when the request has no collection, so no variable can be defined.
+    static func note(texts: [String], resolver: VariableResolver?) -> Note {
+        var seen: Set<String> = []
+        let names = texts.flatMap { VariableResolver.references(in: $0).map(\.1) }.filter { seen.insert($0).inserted }
+        guard let resolver else {
+            guard !names.isEmpty else { return Note(text: "Variables need a collection: in a request outside one, {{name}} is sent as written.", isWarning: false) }
+            return Note(text: "Sent as written, because this request has no collection: " + list(names), isWarning: true)
+        }
+        guard !names.isEmpty else { return Note(text: "Type {{name}} to use a variable from the collection's environments.", isWarning: false) }
+        // What can't be resolved. A secret's value is never described, so a name missing inside one is reported as the secret.
+        var problems: [String] = []
+        for name in names {
+            guard let entry = resolver.entry(name) else {
+                problems.append("{{\(name)}}")
+                continue
+            }
+            let nested = resolver.missingVariables(in: entry.value)
+            guard !nested.isEmpty else { continue }
+            problems += entry.isSecret ? ["a variable inside {{\(name)}}"] : nested.map { "{{\($0)}}" }
+        }
+        var problemsSeen: Set<String> = []
+        problems = problems.filter { problemsSeen.insert($0).inserted }
+        if !problems.isEmpty {
+            let pronoun = problems.count == 1 ? "it" : "them"
+            let reason =
+                resolver.selectedName.map { "neither \($0) nor \(resolver.defaultName) defines \(pronoun)" } ?? "\(resolver.defaultName) doesn't define \(pronoun)"
+            return Note(text: "Sent as written, because \(reason): " + problems.joined(separator: ", "), isWarning: true)
+        }
+        let used = names.map { name in
+            let source = resolver.entry(name)?.source == .selected ? resolver.selectedName ?? "the selected environment" : resolver.defaultName
+            return "{{\(name)}} from \(source)"
+        }
+        return Note(text: "Uses " + used.joined(separator: ", ") + ".", isWarning: false)
+    }
+
+    private static func list(_ names: [String]) -> String { names.map { "{{\($0)}}" }.joined(separator: ", ") }
+}
+
+struct AuthVariableNoteView: View {
+    let texts: [String]
+    let resolver: VariableResolver?
+
+    var body: some View {
+        let note = AuthVariableNote.note(texts: texts, resolver: resolver)
+        HStack(alignment: .firstTextBaseline, spacing: 6) {
+            Image(systemName: note.symbol)
+                .foregroundStyle(note.isWarning ? Theme.warning : Theme.info)
+                .accessibilityHidden(true)
+            Text(note.text)
+                .foregroundColor(note.isWarning ? .primary : .secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .font(.caption)
+        .accessibilityElement(children: .combine)
     }
 }

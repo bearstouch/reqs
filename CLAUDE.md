@@ -125,8 +125,27 @@ Located in `Sources/Reqs/Services/`:
 - **`AuthenticationHandler`** - Applies Bearer/Basic auth to requests (`basicCredentials`: a field never typed counts as empty; the generators use it too)
 - **`MultipartForm`** - A Form Data body keeps its fields as `a=1&b=2` (`FormBody`); sending and generated code turn them into
   `multipart/form-data` parts, unless the request sets its own Content-Type (then the body goes as written)
+- **`FileBody`** - A File body (`ContentType.file`): `APIRequest.bodyFile` (bytes, `@Attribute(.externalStorage)`, ≤ `FileBody.maximumSize`)
+  and `bodyFileName` (its extension gives the Content-Type: `RequestFields.bodyMIMEType`). The request keeps its own copy; History keeps only
+  `requestBodyFileName`/`requestBodyFileSize`, never bytes, so a restored request has a name and no file (`lacksBodyFile`: sending throws
+  `missingBodyFile`, never an empty body). Exports keep only the name too. Set files with `attachFile` (bytes, name and `bodyFileSize`
+  together): reads use `bodyFileSize`, so listing requests never loads the bytes. Generated code reads the file by name (`generatesFileBody`). MCP takes `bodyFile {name, base64}` (≤ `MCPTools.maximumBodyFileBytes`, so the call fits `MCPHTTPRequestParser.maximumBody`; History tools
+  take none) and reads report name/attached/size/contentType, never bytes; the CLI's `--upload` (`CLICommands.savedRequestFields`) matches
+- **`RequestPreview`** - The Preview tab's text: built from `HTTPClient.urlRequest(for:timeout:boundary:)` (the URLRequest Send uses,
+  with a fixed boundary of the real one's length), resolved with `redactSecrets` and Auth credentials masked. `make(_: APIRequest, resolver:)`
+  never reads `bodyFile` (it redraws on every edit): a File body is described from `bodyFileName`/`bodyFileSize`
 - **`RequestTimeout`** - The timeout from Settings → General (`defaultTimeout`, 1…600 s), read by `HTTPClient` at each send. Requests
   also bypass URLCache (`.reloadIgnoringLocalCacheData`), and response text follows the declared charset (`HTTPClient.text`)
+- **`ExportImportService`** - Reqs's own files: one collection (`ExportContainer`) or all of them (`BackupContainer`, File → Export
+  All Collections…). `insert(_:context:sortOrder:)` is the one path that stores an `ExportableFolder`, whatever file it came from
+- **`Import/`** - File → Import… opens `ImportView` (`Views/Import/`; its decisions are in `ImportPreview`). `CollectionImport.read`
+  detects the format (`ImportFormat`) and converts it into `ImportedFile` (Reqs export shapes + standalone environments + user-facing
+  notes) without touching the store; `commit` saves pending edits, inserts the whole batch (or throws before inserting anything) and
+  rolls back only the import if the save fails. It takes the selected collection by `PersistentIdentifier`: reading a model an agent
+  deleted traps. One importer per app (`PostmanImporter`, `HoppscotchImporter`, `InsomniaImporter`, `OpenAPIImporter`) sharing
+  `RequestDraft`/`AuthDraft`/`ImportSupport`; folders flatten into request names, OAuth 2.0 becomes Bearer. YAML is read by
+  `YAMLReader` (a subset, no dependency). Hostile files must fail, not hang: keep the limits (`maximumRequests`, `aliasBudget`,
+  `maximumDepth`, the OpenAPI sample budget, Insomnia's visited folders) and scan multi-line YAML incrementally (`ImportHardeningTests`)
 - **`CodeGenerator/`** - Generates cURL, Swift, Python code from requests
 - **`Streaming/`** - Streamed responses. `HTTPClient.execute(request:onProgress:)` runs a data task with a per-task
   `StreamingTaskDelegate` (chunks + metrics). For `text/event-stream`/NDJSON (`StreamKind`) it feeds `StreamEventParser`
@@ -154,6 +173,7 @@ Menu commands use `NotificationCenter` to communicate with views:
 - `.saveRequest`
 - `.duplicateRequest`
 - `.generateCode`
+- `.importCollections` (opens the Import sheet), `.exportAllCollections`
 
 Every window hears these, so each view checks `commandWindow.acceptsCommands` (`App/CommandTarget.swift`: only the frontmost
 main window acts) before handling one. `ContentDetailView` gives the editor `.id(request.id)`: its `@State` must never carry
@@ -194,7 +214,7 @@ over to another request.
     `ViewHosting` (`Tests/ReqsTests/ViewHostingSupport.swift`) in light and dark, and tests assert what VoiceOver gets
     (labels, help, values, `isSelected`) and that no secret is exposed. Toolbars and list rows need a titled window.
   - UserDefaults: a suite with a unique name (`"Area.\(UUID().uuidString)"`), removed afterwards; never a fixed name, which other runs share.
-- A bug fix comes with a test that fails without it (run it against the old code once). Generated code is checked by running it:
+- Every change comes with unit tests for what it adds or changes. A bug fix comes with a test that fails without it (run it against the old code once). Generated code is checked by running it:
   cURL through `/bin/sh`, Python with `python3 -I -W error` against a stubbed `requests`, Swift compiled with `swiftc` behind a stub.
 - Contract tests that must keep passing: `MCPServerTests` (every tool dispatched, closed schemas), `CLIContractTests`
   (every MCP tool has a command and valid flags), `AppVersionTests` (versions match the manifest), `ThemeStoreTests` (contrast).
@@ -203,20 +223,30 @@ over to another request.
 
 ## Change workflow
 
-1. Read the code involved and this file. For larger features, plan first: files to touch, existing helpers to reuse,
+Every fix and feature goes through its own branch and pull request; never commit them straight to `develop` or `master`.
+
+1. Branch off an up-to-date `develop`: `feature/<short-name>` for features, `fix/<short-name>` for bug fixes.
+2. Read the code involved and this file. For larger features, plan first: files to touch, existing helpers to reuse,
    tests, and how to verify it end to end.
-2. Implement with tests (observable behavior + failure safety). Keep the app, MCP tools and CLI in step: a capability
-   added to the app's send path should reach `request_execute` and `reqs` too.
-3. Format, lint, build, test, all clean: `swift format -i -r Sources Tests`, `swift format lint --strict -r Sources Tests`
+3. Implement with unit tests. Every change gets tests that cover it (observable behavior + failure safety, see Tests); a
+   bug fix gets a test that fails without the fix. If a change truly can't be unit tested (e.g. pure layout), say why in
+   the pull request. Keep the app, MCP tools and CLI in step: a capability added to the app's send path should reach
+   `request_execute` and `reqs` too.
+4. Format, lint, build, test, all clean: `swift format -i -r Sources Tests`, `swift format lint --strict -r Sources Tests`
    (no output), `swift build` (no warnings), `swift test`.
-4. For non-trivial changes, run an independent review (fresh eyes: correctness, races, leaks, data loss, security of the
-   MCP server and secrets, regressions, test gaps). Fix what matters, then format, lint, build and test again.
-5. Check UI changes in the real app (`scripts/run-app.sh`); a local test server (e.g. a small Python `http.server`) stands
+5. Always launch an independent review agent on the change once it is implemented (a fresh agent given the diff, not
+   your conclusions: correctness, races, leaks, data loss, security of the MCP server and secrets, regressions, test
+   gaps). Fix the issues it confirms, adding tests for them, then format, lint, build and test again. Repeat the review
+   if the fixes were substantial.
+6. Check UI changes in the real app (`scripts/run-app.sh`); a local test server (e.g. a small Python `http.server`) stands
    in for real APIs.
-6. Record what was verified and what wasn't. Update `CHANGELOG.md` (`## [Unreleased]`, or the next version section) for
+7. Record what was verified and what wasn't. Update `CHANGELOG.md` (`## [Unreleased]`, or the next version section) for
    anything user-visible, and this file when architecture or conventions change.
-7. Commit on `develop` with a short imperative subject ("Add environments for each collection, with {{variables}}") and a
-   body explaining what changed for the user; `master` gets it through a pull request. Releases follow "Releases" above.
+8. Commit on the branch with a short imperative subject ("Add environments for each collection, with {{variables}}") and a
+   body explaining what changed for the user, push it and open a pull request into `develop` (`gh pr create --base develop`).
+   The PR description says what changed, the tests added, what the review found and fixed, and what was verified and what
+   wasn't. Pull requests into `develop` are never squashed: merge them with a merge commit (`gh pr merge --merge`), so the
+   branch's commits are kept. `master` gets `develop` through a pull request. Releases follow "Releases" above.
 
 Honesty rules: say what was actually run and observed. Checks that can't be done here (VoiceOver, notarization, Sparkle
 installs, Intel or older macOS, real third-party APIs) are reported as **not verified**, never as passed. Report blockers
