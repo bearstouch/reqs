@@ -1,5 +1,6 @@
 import SwiftData
 import XCTest
+import os
 
 @testable import Reqs
 
@@ -118,14 +119,17 @@ final class CollectionImportTests: XCTestCase {
 
     func testFileMenuPostsImportAndExport() {
         let center = NotificationCenter()
-        var names: [Notification.Name] = []
+        let names = OSAllocatedUnfairLock<[Notification.Name]>(initialState: [])
         let tokens = [Notification.Name.importCollections, .exportAllCollections].map { name in
-            center.addObserver(forName: name, object: nil, queue: nil) { names.append($0.name) }
+            center.addObserver(forName: name, object: nil, queue: nil) { note in
+                let name = note.name
+                names.withLock { $0.append(name) }
+            }
         }
         center.post(name: .importCollections, object: nil)
         center.post(name: .exportAllCollections, object: nil)
         tokens.forEach(center.removeObserver)
-        XCTAssertEqual(names, [.importCollections, .exportAllCollections])
+        XCTAssertEqual(names.withLock { $0 }, [.importCollections, .exportAllCollections])
     }
 
     func testInsomniaEnvironmentOnlyExportIsAnEnvironment() throws {
