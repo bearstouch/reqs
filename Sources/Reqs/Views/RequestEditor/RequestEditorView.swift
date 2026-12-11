@@ -190,7 +190,7 @@ struct RequestEditorView: View {
                 attachFile: request.attachFile,
                 method: request.method)
         case .auth:
-            AuthTabView(request: request)
+            AuthTabView(request: request, resolver: resolver)
         case .preview:
             RequestPreviewView(request: request, resolver: resolver)
         }

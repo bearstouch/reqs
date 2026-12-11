@@ -607,6 +607,97 @@ final class AuthTabViewTests: XCTestCase {
         }
     }
 
+    func testTheCredentialNoteExplainsVariablesWhenNoneAreUsed() {
+        let note = AuthVariableNote.note(texts: ["plain-token"], resolver: .empty)
+        XCTAssertEqual(note, AuthVariableNote.Note(text: "Type {{name}} to use a variable from the collection's environments.", isWarning: false))
+        XCTAssertEqual(AuthVariableNote.note(texts: ["", ""], resolver: .empty), note, "Empty credentials get the same hint")
+        XCTAssertEqual(
+            AuthVariableNote.note(texts: ["plain-token"], resolver: nil),
+            AuthVariableNote.Note(text: "Variables need a collection: in a request outside one, {{name}} is sent as written.", isWarning: false),
+            "A request outside a collection isn't pointed at environments it doesn't have")
+    }
+
+    func testTheCredentialNoteSaysWhereEachVariableComesFromWithoutItsValue() {
+        let resolver = VariableResolver(
+            defaults: [Variable(key: "token", value: "s3cret-token", isSecret: true), Variable(key: "user", value: "ada")],
+            selected: [Variable(key: "user", value: "grace")], selectedName: "Staging")
+        let note = AuthVariableNote.note(texts: ["{{user}}", "{{token}}-{{user}}"], resolver: resolver)
+        XCTAssertEqual(note.text, "Uses {{user}} from Staging, {{token}} from Default.", "Each name once, in order, with its environment")
+        XCTAssertFalse(note.isWarning)
+        XCTAssertFalse(note.text.contains("s3cret-token") || note.text.contains("grace") || note.text.contains("ada"), "Values are credentials: never shown")
+    }
+
+    func testTheCredentialNoteWarnsAboutVariablesNoEnvironmentDefines() {
+        let onlyDefault = VariableResolver(defaults: [Variable(key: "token", value: "t")], selected: nil)
+        XCTAssertEqual(
+            AuthVariableNote.note(texts: ["{{tokn}}"], resolver: onlyDefault),
+            AuthVariableNote.Note(text: "Sent as written, because Default doesn't define it: {{tokn}}", isWarning: true))
+        let staging = VariableResolver(defaults: [Variable(key: "nested", value: "{{inner}}")], selected: [], selectedName: "Staging")
+        XCTAssertEqual(
+            AuthVariableNote.note(texts: ["{{a}}", "{{nested}}{{a}}"], resolver: staging).text,
+            "Sent as written, because neither Staging nor Default defines them: {{a}}, {{inner}}", "Names missing inside a variable's value count too")
+        XCTAssertEqual(
+            AuthVariableNote.note(texts: ["{{token}}"], resolver: nil),
+            AuthVariableNote.Note(text: "Sent as written, because this request has no collection: {{token}}", isWarning: true))
+        XCTAssertEqual(AuthVariableNote.Note(text: "", isWarning: true).symbol, "exclamationmark.triangle.fill", "A warning isn't shown by color alone")
+    }
+
+    func testTheCredentialNoteNeverDescribesASecretsValue() {
+        let resolver = VariableResolver(
+            defaults: [Variable(key: "token", value: "abc{{tenant}}", isSecret: true), Variable(key: "user", value: "{{prefix}}-ada")], selected: nil)
+        XCTAssertEqual(
+            AuthVariableNote.note(texts: ["{{token}}"], resolver: resolver).text, "Sent as written, because Default doesn't define it: a variable inside {{token}}",
+            "A name inside a secret's value is part of the secret")
+        XCTAssertEqual(
+            AuthVariableNote.note(texts: ["{{user}}", "{{token}}"], resolver: resolver).text,
+            "Sent as written, because Default doesn't define them: {{prefix}}, a variable inside {{token}}", "A plain variable's missing names are named")
+    }
+
+    func testTheRevealButtonNamesWhatItDoes() {
+        XCTAssertEqual(RevealableSecureField.buttonTitle(isRevealed: false, noun: "Token"), "Show Token")
+        XCTAssertEqual(RevealableSecureField.buttonTitle(isRevealed: true, noun: "Password"), "Hide Password")
+    }
+
+    func testCredentialsStartHiddenAndShowWhenRevealed() throws {
+        let (container, folder, request) = try EditorHosting.store()
+        request.authBasicUsername = "ada"
+        request.authBasicPassword = "basic-password-456"
+        request.authOAuthConfig = OAuthConfig(clientSecret: "client-secret-789")
+        let cases: [(AuthenticationType, String, String)] = [
+            (.bearer, "Token", "bearer-secret-123"), (.basic, "Password", "basic-password-456"), (.oauth2, "Client Secret", "client-secret-789")
+        ]
+        for (type, noun, secret) in cases {
+            request.authenticationType = type
+            let hosting = ViewHosting.host(AuthTabView(request: request, resolver: folder.variableResolver), size: sizes[1], container: container)
+            defer { ViewHosting.close(hosting) }
+            EditorHosting.assertNoSecrets(in: hosting, "\(type.rawValue) before revealing")
+            let show = try XCTUnwrap(ViewHosting.elements(in: hosting).first { $0.role == .button && $0.label == "Show \(noun)" }, type.rawValue)
+            XCTAssertEqual(show.help, "Show \(noun)")
+            XCTAssertTrue(EditorHosting.press("Show \(noun)", in: hosting), type.rawValue)
+            XCTAssertTrue(ViewHosting.text(in: hosting).contains(secret), "\(type.rawValue): revealed")
+            XCTAssertTrue(EditorHosting.press("Hide \(noun)", in: hosting), type.rawValue)
+            EditorHosting.assertNoSecrets(in: hosting, "\(type.rawValue) hidden again")
+        }
+    }
+
+    func testTheTabShowsTheVariableNoteForTheCredentialsInUse() throws {
+        let (container, folder, request) = try EditorHosting.store()
+        request.authBearerToken = "{{token}}"
+        request.authBasicUsername = "{{user}}"
+        EditorHosting.eachVariant(AuthTabView(request: request, resolver: folder.variableResolver), sizes: sizes, container: container) { hosting, variant in
+            request.authenticationType = .bearer
+            ViewHosting.settle()
+            XCTAssertTrue(ViewHosting.text(in: hosting).contains("Uses {{token}} from Default."), variant)
+            request.authenticationType = .basic
+            ViewHosting.settle()
+            XCTAssertTrue(ViewHosting.text(in: hosting).contains("Sent as written, because Default doesn't define it: {{user}}"), variant)
+            request.authenticationType = .oauth2
+            ViewHosting.settle()
+            XCTAssertFalse(ViewHosting.text(in: hosting).contains { $0.hasPrefix("Uses ") || $0.hasPrefix("Sent as written") || $0.hasPrefix("Type {{name}}") }, "OAuth fields aren't sent, so get no note (\(variant))")
+            EditorHosting.assertNoSecrets(in: hosting, variant)
+        }
+    }
+
     func testTheTypePickerIsLabelled() throws {
         let (container, _, request) = try EditorHosting.store()
         let hosting = ViewHosting.host(AuthTabView(request: request), size: sizes[1], container: container)
