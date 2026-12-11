@@ -6,6 +6,19 @@
     <description>Reqs updates</description>
     <language>en</language>
     <item>
+      <title>Reqs 0.13.0</title>
+      <pubDate>Fri, 11 Dec 2026 13:22:09 GMT</pubDate>
+      <sparkle:version>0.13.0.100</sparkle:version>
+      <sparkle:shortVersionString>0.13.0</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
+      <sparkle:fullReleaseNotesLink>https://github.com/bearstouch/reqs/releases/tag/v0.13.0</sparkle:fullReleaseNotesLink>
+      <link>https://github.com/bearstouch/reqs/releases/tag/v0.13.0</link>
+      <sparkle:informationalUpdate>
+        <sparkle:belowVersion>0.11.1</sparkle:belowVersion>
+      </sparkle:informationalUpdate>
+      <enclosure url="https://github.com/bearstouch/reqs/releases/download/v0.13.0/Reqs-0.13.0.dmg" length="5564904" type="application/octet-stream" sparkle:edSignature="WMzFYGAqSgYwqFMV9Glm/BpJG/PfrDqTTpEfCz7fQhTdrpAFsCG4uGeYxHeHwE6WP58BxM+MGAaP/wv87uhfBg==" />
+    </item>
+    <item>
       <title>Reqs 0.12.0</title>
       <pubDate>Sat, 28 Nov 2026 16:53:34 GMT</pubDate>
       <sparkle:version>0.12.0.100</sparkle:version>
